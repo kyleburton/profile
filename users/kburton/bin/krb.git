@@ -53,8 +53,12 @@ case "${1:-}" in
   jump)    shift ; cmd-jump  "$@" ;;
   ls)      shift ; cmd-ls    "$@" ;;
   *)
-    echo "krb.git: pushb - push current branch and switch to a new branch (if a new branch name is given)"
-    echo "krb.git: popb  - pop current branch back to the last push"
-    echo "krb.git: jump  - jump to a specific branch, see the output of ls
-    echo "krb.git: ls    - list the saved branches
+      cat <<EOF
+krb.git: pushb - push current branch and switch to a new branch
+                 (if a new branch name is given)
+krb.git: popb  - pop current branch back to the last push
+krb.git: jump  - jump to a specific branch, see the output of ls
+krb.git: ls    - list the saved branches
+EOF
+
 esac

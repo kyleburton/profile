@@ -47,9 +47,50 @@ function _create_or_attach () {
   fi
 
   if [[ -f ./.tmux.conf ]]; then
-    echo exec tmux -t "$name" source-file ./.tmux.conf
-    echo tmux -L "$name" -f ./.tmux.conf new-session -A -s "$name"
-    exec tmux -L "$name" -f ./.tmux.conf new-session -A -s "$name"
+    local has_window_cmds has_new_session has_start_server conf_session_name
+    has_window_cmds=false
+    grep -qE '^\s*(new-window|send-keys|rename-window|select-window)\b' ./.tmux.conf && has_window_cmds=true
+    has_new_session=false
+    grep -qE '^\s*new-session\b' ./.tmux.conf && has_new_session=true
+    has_start_server=false
+    grep -qE '^\s*start-server\b' ./.tmux.conf && has_start_server=true
+
+    if $has_window_cmds && ! $has_new_session; then
+      echo "Error: .tmux.conf has window commands but no 'new-session'."
+      echo "Without a new-session, window commands will fail with 'no current target'."
+      echo ""
+      echo "Add these lines before the window commands in:"
+      echo "  $PWD/.tmux.conf"
+      echo ""
+      echo "  start-server"
+      echo "  new-session -A -s $name"
+      exit 1
+    fi
+
+    if $has_new_session && ! $has_start_server; then
+      echo "Error: .tmux.conf has 'new-session' but no 'start-server'."
+      echo ""
+      echo "Add 'start-server' before 'new-session' in:"
+      echo "  $PWD/.tmux.conf"
+      exit 1
+    fi
+
+    if $has_new_session; then
+      conf_session_name="$(grep -E '^\s*new-session\b' ./.tmux.conf | sed -n 's/.*-s[[:space:]]\+\([^[:space:]]\+\).*/\1/p')" || true
+      if [[ -n "$conf_session_name" && "$conf_session_name" != "$name" ]]; then
+        echo "Error: .tmux.conf session name does not match this directory."
+        echo ""
+        echo "  .tmux.conf has:  new-session ... -s $conf_session_name"
+        echo "  expected:        new-session ... -s $name"
+        echo ""
+        echo "Update the session name in:"
+        echo "  $PWD/.tmux.conf"
+        exit 1
+      fi
+    fi
+
+    echo tmux -L "$name" -f "$PWD/.tmux.conf" new-session -A -s "$name"
+    exec tmux -L "$name" -f "$PWD/.tmux.conf" new-session -A -s "$name"
   fi
 
   exec tmux -L "$name" new-session -A -s "$name"
@@ -77,6 +118,7 @@ function _show_usage () {
   echo "   -h --help help    show this help"
   echo "   init              create a .named-tmux cfg file in the PWD"
   echo "   ls                list active tmux sessions (nb: this lists sockets, some may be dead)"
+  echo "   destroy <name>    kill the tmux server for the given name (lists active servers if omitted)"
   echo ""
 }
 
@@ -130,11 +172,60 @@ function _cmd_attach () {
   return 1
 }
 
+function _cmd_destroy () {
+  local name="${1:-}"
+  if [[ -z "$name" ]]; then
+    local uid tmux_socket_path tname
+    uid="$(id -u)"
+    tmux_socket_path="/tmp/tmux-$uid"
+    for sname in $tmux_socket_path/*; do
+      if [[ -S "$sname" ]]; then
+        tname="${sname##*/}"
+        echo "${0##*/} destroy \"$tname\""
+      fi
+    done
+    return 0
+  fi
+
+  local uid tmux_socket_path socket_path is_alive has_socket
+  uid="$(id -u)"
+  tmux_socket_path="/tmp/tmux-$uid"
+  socket_path="$tmux_socket_path/$name"
+
+  has_socket=false
+  [[ -S "$socket_path" ]] && has_socket=true
+  is_alive=false
+  _is_active_tmux_name "$name" && is_alive=true
+
+  if ! $is_alive && ! $has_socket; then
+    echo "No active tmux server or socket found for '$name'."
+    return 1
+  fi
+
+  if $is_alive; then
+    echo "Destroying tmux server on socket '$name'..."
+    tmux -L "$name" kill-server
+  fi
+
+  if [[ -S "$socket_path" ]]; then
+    echo "Removing stale socket '$socket_path'..."
+    rm -f "$socket_path"
+  fi
+
+  if [[ ! -S "$socket_path" ]] && ! _is_active_tmux_name "$name"; then
+    echo "Done."
+  else
+    echo "Warning: failed to fully clean up '$name'."
+    return 1
+  fi
+}
+
 function _main () {
   local cmd="${1:-}"
 
   case "$cmd" in
       -h|--help|help) shift ; _show_usage        "$@" ;;
+      destroy)        shift ; _cmd_destroy       "$@" ;;
       list|ls)        shift ; _list_all_sessions "$@" ;;
       init)           shift ; _init_cfg_file     "$@" ;;
       attach)         shift ; _cmd_attach        "$@" ;;
