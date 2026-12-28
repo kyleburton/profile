@@ -516,3 +516,12 @@ Two harnesses are useful:
 - **Real**: Drive `zsh -f -i` through `zmodload zsh/zpty`.  Run
   `compinit -u -D`, source the script, write `kb git <Tab>` and read the
   listing back.
+
+### 8.7 Trust model
+
+Annotations are code.  A `run:` spec is `eval`ed (in a subshell) and a `fn:`
+or `completer:` names a function that is called at `<TAB>` time.  Both run with
+the same trust as the file they come from.  `_ac_register` reads only the files
+its caller names, and those are scripts the shell already sources, so an
+annotation grants nothing that a plain line of code in the same file could not.
+Only register files you would source.

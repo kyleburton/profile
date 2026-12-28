@@ -269,14 +269,12 @@ function __kb_cmd_git_open () {
   branch="$(git rev-parse --abbrev-ref HEAD)"
 
   if [[ -n "$cmd" && -e "$cmd" ]]; then
-    rel_path="$(git rev-parse --show-prefix)"
-    echo "rel_path=$rel_path"
-    if [[ -n "$rel_path" ]]; then
-      echo via rel_path: open "https://$gh_url/blob/$branch/$rel_path/$cmd"
-      open "https://$gh_url/blob/$branch/$rel_path/$cmd"
+    # --show-prefix is "" at the repo root, else "sub/dir/" (trailing slash)
+    rel_path="$(git rev-parse --show-prefix)${cmd#./}"
+    if [[ -d "$cmd" ]]; then
+      open "https://$gh_url/tree/$branch/$rel_path"
     else
-      echo no rel_path: open "https://$gh_url/tree/$branch/$cmd"
-      open "https://$gh_url/tree/$branch/$cmd"
+      open "https://$gh_url/blob/$branch/$rel_path"
     fi
     return 0
   fi
@@ -329,10 +327,12 @@ function __kb_cmd_git_compare () {
     echo "Error: unable to get remote.origin.url"
     return 1
   fi
-  gh_url="${git_url##git@}"
-  host="${gh_url%%:*}"
-  org_and_repo="${gh_url##*:}"
-  org_and_repo="${org_and_repo%.git}"
+  host="$(__kb_git_url_host "$git_url")"
+  org_and_repo="$(__kb_git_url_path "$git_url")"
+  if [[ -z "$host" || -z "$org_and_repo" ]]; then
+    echo "Error: can't parse remote.origin.url: $git_url" >&2
+    return 1
+  fi
   gh_url="https://$host/$org_and_repo/compare/$branchname?expand=1"
   echo "open: $git_url => $gh_url"
   open "$gh_url"
@@ -342,14 +342,26 @@ function __kb_cmd_git_compare () {
 # @cmd.git.remote.add.short-help: `git remote add` with a normalized url
 # @cmd.git.remote.add.usage: <name> <repo-url>
 # @cmd.git.remote.add.complete: none
-function __kb_cmd_git_remote () {
-  if [[ "${1:-}" != add || $# -ne 3 ]]; then
+function __kb_cmd_git_remote_add () {
+  if [[ $# -ne 2 ]]; then
     _ac_usage_text kb git remote add
     return 1
   fi
-  local remote_name="$2" git_url
-  git_url="$(__kb_git_normalize_url "$3")" || return 1
+  local remote_name="$1" git_url
+  git_url="$(__kb_git_normalize_url "$2")" || return 1
   git remote add "$remote_name" "$git_url"
+}
+
+function __kb_cmd_git_remote () {
+  local sub="${1:-}"
+  (( $# )) && shift
+  case "$sub" in
+    add)  __kb_cmd_git_remote_add "$@" ;;
+    *)
+      [[ -n $sub ]] && echo "kb git remote: unknown command: $sub" >&2
+      _ac_usage_text kb git remote
+      return 1 ;;
+  esac
 }
 
 function __kb_cmd_git () {
@@ -406,13 +418,23 @@ function __kb_ssh_agent_is_running () {
   [[ $? -ne 2 ]]
 }
 
-function __kb_ssh_stop_env () {
+# True if the agent recorded in <env>'s agent.env is alive.  Runs in a
+# subshell so the current shell's SSH_* vars are untouched.
+function __kb_ssh_env_is_running () {
   local envfile
   envfile="$(__kb_ssh_envfile "$1")"
-  source "$envfile"
-  if [[ -n "$SSH_AGENT_PID" ]]; then
-    echo "Stopping agent: $1 : $SSH_AGENT_PID"
-    kill "$SSH_AGENT_PID"
+  [[ -r $envfile ]] || return 1
+  ( source "$envfile" >/dev/null; __kb_ssh_agent_is_running )
+}
+
+function __kb_ssh_stop_env () {
+  local envfile pid
+  envfile="$(__kb_ssh_envfile "$1")"
+  [[ -r $envfile ]] || return 0
+  pid="$(source "$envfile" >/dev/null; print -r -- "$SSH_AGENT_PID")"
+  if [[ -n "$pid" ]]; then
+    echo "Stopping agent: $1 : $pid"
+    kill "$pid" 2>/dev/null
   fi
 }
 
@@ -421,8 +443,14 @@ function __kb_ssh_start_env () {
   envfile="$(__kb_ssh_envfile "$envname")"
   [[ -d ${envfile:h} ]] || mkdir -p "${envfile:h}"
 
+  if __kb_ssh_env_is_running "$envname"; then
+    echo "$envname: agent already running; using it (kb ssh reinit $envname to restart)"
+    source "$envfile" >/dev/null
+    return 0
+  fi
+
   ssh-agent > "$envfile"
-  source "$envfile"
+  source "$envfile" >/dev/null
 
   for key in $(__kb_ssh_keyfiles "$envname"); do
     keyfile="${key%.pub}"
