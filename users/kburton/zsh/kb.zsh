@@ -539,6 +539,76 @@ function __kb_cmd_ssh () {
   esac
 }
 
+# ============================================================== dev-init
+
+typeset -g KB_DEV_ROOT="$HOME/code/snapclean.me"
+
+# Print the directory under $KB_DEV_ROOT that <arg> names: a path (absolute or
+# relative to $PWD), or relative to $KB_DEV_ROOT or its parent.
+function __kb_dev_find_dir () {
+  local dir
+  for dir in "${1:a}" "$KB_DEV_ROOT/$1" "${KB_DEV_ROOT:h}/$1"; do
+    dir="${dir:a}"
+    if [[ -d "$dir" && "$dir" == "$KB_DEV_ROOT"/* ]]; then
+      print -r -- "$dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# True if <arg> is evidently a path rather than a repo url.  Needed because
+# "artzonewestla.com/typo" also looks like a golang import path.
+function __kb_dev_looks_like_path () {
+  [[ "$1" == (/|./|../)* || "$1" == "${KB_DEV_ROOT:t}"(|/*) || -d "$KB_DEV_ROOT/${1%%/*}" ]]
+}
+
+# Create ./.tmux.conf from the template, unless there already is one.
+function __kb_dev_init_tmux_conf () {
+  [[ -e .tmux.conf || -L .tmux.conf ]] && return 0
+  local template="${KB_SRC:h}/templates/dev-init.tmux.conf" name="${${PWD:t}//./-}" conf
+  # must agree with the name named-tmux computes
+  if [[ -e .named-tmux ]]; then
+    name="$(grep '^NAME=' .named-tmux | cut -f2 -d=)"
+  fi
+  conf="$(<"$template")" || return 1
+  print -r -- "${conf//__SESSION_NAME__/${(q)name}}" > .tmux.conf || return 1
+  echo "Created $PWD/.tmux.conf"
+}
+
+# @cmd.dev-init.short-help: set up .tmux.conf for a project and launch / re-connect to its tmux session
+# @cmd.dev-init.usage: [<repo-url>|<dir>]
+# @cmd.dev-init.long-help: Creates ./.tmux.conf if there isn't one, then runs `named-tmux`.
+# @cmd.dev-init.long-help:   (no argument)  use the current directory
+# @cmd.dev-init.long-help:   <dir>          cd to a directory under ~/code/snapclean.me first,
+# @cmd.dev-init.long-help:                  e.g. rigging-tools or snapclean.me/rigging-tools
+# @cmd.dev-init.long-help:   <repo-url>     `kb git clone <repo-url>` first (cd if already cloned)
+# @cmd.dev-init.complete.1: fn:__kb_complete_dev_init
+# @cmd.dev-init.complete: none
+function __kb_cmd_dev_init () {
+  local dir
+  if (( $# > 1 )); then
+    _ac_usage_text kb dev-init
+    return 1
+  fi
+  if [[ -n "${1:-}" ]]; then
+    if dir="$(__kb_dev_find_dir "$1")"; then
+      cd "$dir" || return 1
+    elif __kb_dev_looks_like_path "$1"; then
+      echo "Error: no such directory under $KB_DEV_ROOT: $1" >&2
+      return 1
+    else
+      __kb_cmd_git_clone "$1" || return 1
+    fi
+  fi
+  __kb_dev_init_tmux_conf || return 1
+  named-tmux
+}
+
+function __kb_complete_dev_init () {
+  _files -/ -W "$KB_DEV_ROOT"
+}
+
 # ============================================================== dispatcher
 
 function kb () {
@@ -552,6 +622,7 @@ function kb () {
     path)    __kb_cmd_path ;;
     git)     __kb_cmd_git "$@" ;;
     ssh)     __kb_cmd_ssh "$@" ;;
+    dev-init) __kb_cmd_dev_init "$@" ;;
     help)    _ac_usage_text kb "$@" ;;
     *)
       [[ -n $sub ]] && echo "kb: unknown command: $sub" >&2

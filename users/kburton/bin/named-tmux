@@ -12,7 +12,8 @@ function _compute_tmux_name_for_pwd () {
       grep '^NAME=' .named-tmux | cut -f2 -d= | tr -d \\n
       return 0
   fi
-  basename $(pwd)
+  # no dots: tmux parses the target "foo.com" as session "foo", pane "com"
+  basename "$(pwd)" | tr . -
 }
 
 function _is_active_tmux_name () {
